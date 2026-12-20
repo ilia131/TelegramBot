@@ -47,6 +47,12 @@ async def run(settings: Settings):
     db = Database(settings.database_path)
     await db.initialize()
     dp = dispatcher()
+    adapter = None
+    if settings.hiddify_base_url and settings.hiddify_api_token:
+        adapter = HiddifyAdapter(
+            settings.hiddify_base_url, settings.hiddify_api_token,
+            settings.hiddify_admin_path, settings.hiddify_client_path,
+        )
     async with Bot(settings.token, session=AiohttpSession(timeout=12)) as bot:
         await bot.delete_webhook(drop_pending_updates=False)
         worker = asyncio.create_task(Notifications(db, bot, settings.admin_ids).run())
@@ -57,7 +63,7 @@ async def run(settings: Settings):
                 allowed_updates=dp.resolve_used_update_types(),
                 settings=settings,
                 orders=Orders(db, settings.admin_ids),
-                subscriptions=Subscriptions(db, HiddifyAdapter()),
+                subscriptions=Subscriptions(db, adapter),
             )
         finally:
             worker.cancel()
@@ -68,7 +74,6 @@ async def run(settings: Settings):
 def main():
     os.umask(0o077)
     logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(message)s")
-    # Third-party exceptions may include request URLs or credentials.
     logging.getLogger("aiogram").setLevel(logging.CRITICAL + 1)
     logging.getLogger("aiohttp").setLevel(logging.CRITICAL + 1)
     try:
