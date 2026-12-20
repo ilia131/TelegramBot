@@ -37,6 +37,8 @@ async def show_history(message: Message, orders: Orders, before: int = 2**63 - 1
         )
         if row["status"] == "approved":
             buttons.append([(f"انتخاب نام سفارش {number(order_id)}", f"name:{order_id}")])
+        if row["status"] == "awaiting_provisioning":
+            buttons.append([(f"تکمیل فعال‌سازی سفارش {number(order_id)}", f"provision:{order_id}")])
         if row["subscription_id"] is not None:
             buttons.append([(f"اشتراک سفارش {number(order_id)}", f"sub:view:{row['subscription_id']}")])
     if not rows:
@@ -139,3 +141,18 @@ async def subscription_action(query: CallbackQuery, subscriptions: Subscriptions
             await query.answer("اشتراک غیرفعال شد.", show_alert=True)
     except HiddifyError:
         await query.answer("ارتباط با پنل ناموفق بود. بعداً دوباره تلاش کنید.", show_alert=True)
+
+
+@router.callback_query(F.data.regexp(r"^provision:[0-9]{1,18}$"))
+async def retry_provision(query: CallbackQuery, subscriptions: Subscriptions):
+    order_id = int(query.data.split(":")[1])
+    await query.answer()
+    try:
+        result = await subscriptions.provision_order(query.from_user.id, order_id)
+    except HiddifyError:
+        await query.message.answer("اتصال به پنل انجام نشد. تنظیمات پنل را بررسی کنید و دوباره تلاش کنید.")
+        return
+    if not result:
+        await query.message.answer("سفارش در انتظار فعال‌سازی پیدا نشد.")
+        return
+    await query.message.answer(f"اشتراک فعال شد.\nلینک اتصال:\n{result['url']}")
