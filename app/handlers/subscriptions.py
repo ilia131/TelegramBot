@@ -2,6 +2,7 @@ from aiogram import Bot, F, Router
 from aiogram.types import CallbackQuery, ForceReply, Message
 
 from app.handlers.text import EXPIRED, INACTIVE, NAME_ORDER, NAME_PROMPT
+from app.integrations.hiddify import HiddifyError
 from app.keyboards.menus import BACK, MANAGE, inline
 from app.services.orders import Orders
 from app.services.subscriptions import Subscriptions
@@ -36,11 +37,12 @@ async def show_history(message: Message, orders: Orders, before: int = 2**63 - 1
         )
         if row["status"] == "approved":
             buttons.append([(f"انتخاب نام سفارش {number(order_id)}", f"name:{order_id}")])
+        if row["status"] == "awaiting_provisioning":
+            buttons.append([(f"تکمیل فعال‌سازی سفارش {number(order_id)}", f"provision:{order_id}")])
         if row["subscription_id"] is not None:
             buttons.append([(f"اشتراک سفارش {number(order_id)}", f"sub:view:{row['subscription_id']}")])
     if not rows:
         text.append("سفارش در حال بررسی یا اشتراک فعالی پیدا نشد.")
-    text.append(INACTIVE)
     if len(rows) > 10:
         buttons.append([("سفارش‌های قدیمی‌تر", f"history:{rows[9]['id']}")])
     buttons.append([(BACK, "buy:home")])
@@ -69,7 +71,7 @@ async def request_name(query: CallbackQuery, bot: Bot, orders: Orders):
 
 
 @router.message(F.text, F.reply_to_message.text.startswith(NAME_PROMPT + "\n" + NAME_ORDER))
-async def save_name(message: Message, bot: Bot, orders: Orders):
+async def save_name(message: Message, bot: Bot, orders: Orders, subscriptions: Subscriptions):
     prompt = message.reply_to_message
     if not prompt.from_user or prompt.from_user.id != bot.id:
         return
@@ -84,7 +86,17 @@ async def save_name(message: Message, bot: Bot, orders: Orders):
     if not await orders.save_name(message.from_user.id, order_id, name):
         await message.answer(EXPIRED)
         return
-    await message.answer(f"نام کانفیگ برای سفارش {number(order_id)} ثبت شد. {INACTIVE}")
+    try:
+        result = await subscriptions.provision_order(message.from_user.id, order_id)
+    except HiddifyError:
+        await message.answer("نام ثبت شد، اما اتصال به پنل انجام نشد. سفارش برای فعال‌سازی مجدد محفوظ است؛ با پشتیبانی تماس بگیرید.")
+        return
+    if not result:
+        await message.answer("سفارش برای فعال‌سازی پیدا نشد.")
+        return
+    await message.answer(
+        f"اشتراک شما فعال شد.\nنام: {name}\nلینک اتصال:\n{result['url']}"
+    )
 
 
 @router.callback_query(F.data.regexp(r"^sub:(view|link|renew|refresh|disable):[0-9]{1,18}$"))
@@ -94,18 +106,53 @@ async def subscription_action(query: CallbackQuery, subscriptions: Subscriptions
     if not record:
         await query.answer(EXPIRED)
         return
-    if action != "view":
-        await query.answer(INACTIVE, show_alert=True)
+    if action == "view":
+        await query.answer()
+        await query.message.answer(
+            f"اشتراک «{record['config_name']}»\nحجم: {number(record['quota_gb'])} گیگابایت\n"
+            f"مصرف: {number(record['used_gb'])} گیگابایت\nانقضا: {record['expires_at']}",
+            reply_markup=inline(
+                [("دریافت لینک سابسکریپشن", f"sub:link:{subscription_id}")],
+                [("تمدید اشتراک", f"sub:renew:{subscription_id}")],
+                [("بروزرسانی اطلاعات", f"sub:refresh:{subscription_id}")],
+                [("غیرفعال کردن", f"sub:disable:{subscription_id}")],
+                [(BACK, "buy:home")],
+            ),
+        )
         return
+    try:
+        if action == "link":
+            await query.answer()
+            await query.message.answer(f"لینک اشتراک:\n{record['subscription_url']}")
+        elif action == "refresh":
+            user, link = await subscriptions.refresh(record)
+            await query.answer("اطلاعات بروزرسانی شد.")
+            await query.message.answer(
+                f"حجم: {number(user.quota_gb)} گیگابایت\n"
+                f"مصرف: {number(user.used_gb)} گیگابایت\n"
+                f"انقضا: {user.expires_at.isoformat()}\nلینک:\n{link}"
+            )
+        elif action == "renew":
+            user = await subscriptions.renew(record)
+            await query.answer("اشتراک تمدید شد.")
+            await query.message.answer(f"اشتراک تمدید شد. انقضا: {user.expires_at.isoformat()}")
+        elif action == "disable":
+            await subscriptions.disable(record)
+            await query.answer("اشتراک غیرفعال شد.", show_alert=True)
+    except HiddifyError:
+        await query.answer("ارتباط با پنل ناموفق بود. بعداً دوباره تلاش کنید.", show_alert=True)
+
+
+@router.callback_query(F.data.regexp(r"^provision:[0-9]{1,18}$"))
+async def retry_provision(query: CallbackQuery, subscriptions: Subscriptions):
+    order_id = int(query.data.split(":")[1])
     await query.answer()
-    prefix = f"sub:{{}}:{subscription_id}"
-    await query.message.answer(
-        f"اشتراک «{record['config_name']}»\n{INACTIVE}",
-        reply_markup=inline(
-            [("دریافت لینک سابسکریپشن", prefix.format("link"))],
-            [("تمدید اشتراک", prefix.format("renew"))],
-            [("بروزرسانی اطلاعات", prefix.format("refresh"))],
-            [("غیرفعال کردن", prefix.format("disable"))],
-            [(BACK, "buy:home")],
-        ),
-    )
+    try:
+        result = await subscriptions.provision_order(query.from_user.id, order_id)
+    except HiddifyError:
+        await query.message.answer("اتصال به پنل انجام نشد. تنظیمات پنل را بررسی کنید و دوباره تلاش کنید.")
+        return
+    if not result:
+        await query.message.answer("سفارش در انتظار فعال‌سازی پیدا نشد.")
+        return
+    await query.message.answer(f"اشتراک فعال شد.\nلینک اتصال:\n{result['url']}")

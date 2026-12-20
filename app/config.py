@@ -15,6 +15,10 @@ class Settings:
     database_path: Path
     demo_payments: bool = False
     support_username: str = ""
+    hiddify_base_url: str = ""
+    hiddify_api_token: str = field(default="", repr=False)
+    hiddify_admin_path: str = ""
+    hiddify_client_path: str = ""
 
     @classmethod
     def from_env(cls) -> "Settings":
@@ -36,10 +40,18 @@ class Settings:
         support = os.getenv("SUPPORT_USERNAME", "").strip().lstrip("@")
         if support and not re.fullmatch(r"[A-Za-z0-9_]{5,32}", support):
             raise ValueError("نام کاربری پشتیبانی معتبر نیست.")
+        base_url = os.getenv("HIDDIFY_BASE_URL", "").strip().rstrip("/")
+        api_token = os.getenv("HIDDIFY_API_TOKEN", "").strip()
+        admin_path = os.getenv("HIDDIFY_ADMIN_PATH", "").strip().strip("/")
+        client_path = os.getenv("HIDDIFY_CLIENT_PATH", "").strip().strip("/")
+        if bool(base_url) != bool(api_token):
+            raise ValueError("برای اتصال Hiddify هر دو مقدار HIDDIFY_BASE_URL و HIDDIFY_API_TOKEN لازم است.")
+        if base_url and not base_url.startswith("https://"):
+            raise ValueError("HIDDIFY_BASE_URL باید با https:// شروع شود.")
         return cls(
             token, ids, card, holder,
             Path(os.getenv("DATABASE_PATH", "/app/data/bot.db")),
-            demo_payments, support,
+            demo_payments, support, base_url, api_token, admin_path, client_path,
         )
 
     def can_test_payment(self, user_id: int) -> bool:
